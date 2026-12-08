@@ -1,0 +1,19 @@
+name: Test EnvCheck
+description: Run the test suite and validate the example environment with the CLI.
+inputs:
+  node-version:
+    description: Node.js version under test
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: ${{ inputs.node-version }}
+        package-manager-cache: false
+    - name: Run tests
+      shell: bash
+      run: node --test
+    - name: Run passing example
+      shell: bash
+      run: node bin/envcheck.js --example examples/.env.example --env examples/complete.env.example --schema examples/schema.json --strict
