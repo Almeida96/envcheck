@@ -67,6 +67,56 @@ test('uses default paths, succeeds and does not modify either input', async (t) 
   assert.equal(await readFile(join(cwd, '.env'), 'utf8'), before);
 });
 
+test('validates the final assignments in load order and locates schema errors without revealing values', async (t) => {
+  const cwd = await fixture(t, { example: 'TOKEN=\nPORT=\nORIGIN=', env: 'ORIGIN=bad-url\nPORT=3000' });
+  await writeFile(join(cwd, 'defaults'), `TOKEN=${sentinel}\nPORT=${sentinel}`);
+  await writeFile(join(cwd, 'production'), '# Production\nPORT=443\nTOKEN=');
+  await writeFile(join(cwd, 'rules.json'), JSON.stringify({
+    PORT: { type: 'integer' }, TOKEN: { nonEmpty: true }, ORIGIN: { type: 'url' },
+  }));
+  const args = ['--overlay', 'defaults', '--overlay', 'production', '--schema', 'rules.json', '--strict'];
+  const json = invoke(cwd, [...args, '--json']);
+  assert.equal(json.status, 1);
+  const report = JSON.parse(json.stdout);
+  assert.deepEqual(report.files.overlays, ['defaults', 'production']);
+  assert.deepEqual(report.counts, { expected: 3, actual: 3, matched: 3 });
+  assert.deepEqual(report.valueIssues.map(({ key, path, line, code }) => ({ key, path, line, code })), [
+    { key: 'TOKEN', path: 'production', line: 3, code: 'empty-value' },
+    { key: 'ORIGIN', path: '.env', line: 1, code: 'invalid-type' },
+  ]);
+  const text = invoke(cwd, args);
+  assert.match(text.stdout, /TOKEN at "production":3/);
+  assert.match(text.stdout, /ORIGIN at "\.env":1/);
+  const reversed = invoke(cwd, ['--overlay', 'production', '--overlay', 'defaults', '--schema', 'rules.json', '--json']);
+  assert.deepEqual(JSON.parse(reversed.stdout).valueIssues.map(issue => issue.key), ['PORT', 'ORIGIN']);
+});
+
+test('satisfies missing keys from later files and applies strict mode to extras from any layer', async (t) => {
+  const cwd = await fixture(t, { env: 'URL=\nBASE_ONLY=1' });
+  await writeFile(join(cwd, 'prod'), `TOKEN=${sentinel}\nDEPLOY_ONLY=1`);
+  const args = ['--overlay', 'prod', '--json'];
+  assert.equal(invoke(cwd, args).status, 0);
+  const strict = invoke(cwd, [...args, '--strict']);
+  assert.equal(strict.status, 1);
+  const report = JSON.parse(strict.stdout);
+  assert.deepEqual(report.extra, ['BASE_ONLY', 'DEPLOY_ONLY']);
+  assert.deepEqual(report.missing, []);
+});
+
+test('an unreadable or malformed overlay fails even when a later file overrides its keys', async (t) => {
+  const cwd = await fixture(t);
+  await writeFile(join(cwd, 'broken'), `TOKEN=\nTOKEN=${sentinel}`);
+  await writeFile(join(cwd, 'final'), 'TOKEN=ok');
+  const result = invoke(cwd, ['--overlay', 'missing', '--overlay', 'broken', '--overlay', 'final', '--json']);
+  assert.equal(result.status, 2);
+  const { errors } = JSON.parse(result.stdout);
+  assert.deepEqual(errors.map(({ role, code, path }) => ({ role, code, path })), [
+    { role: 'overlay', code: 'file-read-error', path: 'missing' },
+    { role: 'overlay', code: 'duplicate-key', path: 'broken' },
+  ]);
+  assert.equal(errors[1].line, 2);
+});
+
 test('reports missing and extra names with exit code 1', async (t) => {
   const cwd = await fixture(t, { env: `URL=${sentinel}\nDEBUG=true` });
   const result = invoke(cwd);

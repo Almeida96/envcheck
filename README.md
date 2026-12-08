@@ -42,6 +42,7 @@ This example exits with code `1`. Replace `missing.env.example` with `complete.e
 | --- | --- | --- |
 | `--example <path>` | `.env.example` | File listing the required keys. |
 | `--env <path>` | `.env` | File to check. |
+| `--overlay <path>` | None | Apply another dotenv file after the base file. Repeat in load order. |
 | `--strict` | Off | Fail on extra keys too. |
 | `--schema <path>` | None | Validate values against explicit rules. |
 | `--json` | Off | Output JSON, including errors. |
@@ -52,13 +53,25 @@ This example exits with code `1`. Replace `missing.env.example` with `complete.e
 
 Every key in the reference file is required. Names are case-sensitive: `TOKEN` and `token` are different keys. Extra keys are allowed unless `--strict` is set.
 
-An empty assignment such as `API_TOKEN=` counts as present. Values are validated only when `--schema` is supplied, and are never printed. The check reads the two files without modifying them or using variables from the shell.
+An empty assignment such as `API_TOKEN=` counts as present. Values are validated only when `--schema` is supplied, and are never printed. The check reads the supplied files without modifying them or using variables from the shell.
 
 Environment and schema files must use valid UTF-8 and be no larger than 1 MiB each. Invalid byte sequences are rejected instead of silently replacing characters. BOM and LF, CRLF or CR line endings are accepted. Keys must match `[A-Za-z_][A-Za-z0-9_]*`. Comments, the `export` prefix and spaces around `=` are allowed.
 
 Values can be unquoted or enclosed in single quotes, double quotes or backticks. Quoted values can span lines. A quote preceded by an odd number of backslashes is treated as part of the value. Only whitespace or a `#` comment may follow a closing quote.
 
-Duplicate keys, malformed assignments, unclosed quotes and an empty reference file cause an error. Variable interpolation and shell commands are not evaluated.
+Duplicate keys within one file, malformed assignments, unclosed quotes and an empty reference file cause an error. Variable interpolation and shell commands are not evaluated.
+
+## Check deployment overrides
+
+Suppose the base configuration sets a valid port, but a production override sets it out of range. Check the files together in deployment order:
+
+```sh
+node bin/envcheck.js --example examples/.env.example --env examples/complete.env.example --overlay examples/deployment.env.example --schema examples/schema.json
+```
+
+The example exits with code `1` and identifies `APP_PORT` on line 2 of `examples/deployment.env.example`. In your deployment, put common settings in `--env` and add up to 15 `--overlay` options. Each file can supply new keys. A later assignment, including an empty value, replaces an earlier one. All files must exist and parse successfully.
+
+Required keys, strict mode and schema rules apply to the merged configuration. Run with `--json` to get `files.overlays` in load order and the source `path` and `line` of each invalid effective value.
 
 ## Validate values
 
@@ -102,7 +115,7 @@ Input errors return an `errors` array instead of comparison results. Each item h
 
 JSON goes to stdout, including errors. In text mode, input errors go to stderr. Reports contain file paths and key names, but no values.
 
-`--help` and `--version` always produce text. Separate options and their arguments with spaces. Repeated and unknown options are rejected.
+`--help` and `--version` always produce text. Separate options and their arguments with spaces. Only `--overlay` can be repeated.
 
 ## API
 

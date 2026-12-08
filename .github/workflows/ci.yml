@@ -50,6 +50,6 @@ jobs:
       - name: Smoke test the packed command
         run: |
           mkdir packed
-          tar -xzf "$(node -p "require('./pack-report.json')[0].filename")" -C packed
+          tar -xzf envcheck-*.tgz -C packed
           node packed/package/bin/envcheck.js --version
           node packed/package/bin/envcheck.js --example examples/.env.example --env examples/complete.env.example --schema examples/schema.json --strict

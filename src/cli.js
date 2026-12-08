@@ -10,6 +10,7 @@ Usage:
 Options:
   --example <path>  Reference file (default: .env.example)
   --env <path>      File to check (default: .env)
+  --overlay <path>  Apply a file after --env; repeat in order (up to 15)
   --strict         Fail if extra keys are found
   --schema <path>   Validate values with a JSON schema file
   --json           Write results and errors as JSON to stdout
@@ -55,7 +56,7 @@ export async function run(args, { stdout = process.stdout, stderr = process.stde
 
   const [example, actual] = await Promise.all([
     readEnvironment(options.example, 'example'),
-    readEnvironment(options.env, 'env'),
+    readTarget(options.env, options.overlays),
   ]);
 
   const errors = [...example.errors, ...actual.errors];
@@ -78,6 +79,9 @@ export async function run(args, { stdout = process.stdout, stderr = process.stde
     try { validateSchema(schema, example.keys); }
     catch (error) { return reportError([{ code: 'schema-error', path: options.schema, message: error.message }], options.json, stdout, stderr); }
     valueIssues = validateValues(actual.entries, schema);
+    if (options.overlays.length) {
+      valueIssues = valueIssues.map(issue => ({ ...issue, path: actual.entries.get(issue.key).path }));
+    }
     comparison.ok &&= valueIssues.length === 0;
   }
   const exitCode = comparison.ok ? 0 : 1;
@@ -85,7 +89,8 @@ export async function run(args, { stdout = process.stdout, stderr = process.stde
     schemaVersion: 1,
     status: comparison.ok ? 'pass' : 'fail',
     exitCode,
-    files: { example: options.example, env: options.env },
+    files: { example: options.example, env: options.env,
+      ...(options.overlays.length ? { overlays: options.overlays } : {}) },
     ...comparison,
     ...(options.schema ? { valueIssues } : {}),
   };
@@ -99,31 +104,54 @@ export async function run(args, { stdout = process.stdout, stderr = process.stde
 }
 
 function parseArguments(args) {
-  const options = { example: '.env.example', env: '.env', strict: false, json: false };
+  const options = { example: '.env.example', env: '.env', overlays: [], strict: false, json: false };
   const seen = new Set();
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index];
     const normalized = flag === '-h' ? '--help' : flag === '-v' ? '--version' : flag;
-    if (!['--example', '--env', '--schema', '--strict', '--json', '--help', '--version'].includes(normalized)) {
+    if (!['--example', '--env', '--overlay', '--schema', '--strict', '--json', '--help', '--version'].includes(normalized)) {
       return { error: { code: 'invalid-arguments', message: 'Unknown argument. See --help.' } };
     }
-    if (seen.has(normalized)) {
+    if (normalized !== '--overlay' && seen.has(normalized)) {
       return { error: { code: 'invalid-arguments', message: `Duplicate option: ${normalized}.` } };
     }
     seen.add(normalized);
 
-    if (['--example', '--env', '--schema'].includes(normalized)) {
+    if (['--example', '--env', '--overlay', '--schema'].includes(normalized)) {
       const path = args[index + 1];
       if (!path || path.startsWith('-')) {
         return { error: { code: 'invalid-arguments', message: `Option ${normalized} requires a file path.` } };
       }
-      options[normalized.slice(2)] = path;
+      if (normalized === '--overlay') {
+        if (options.overlays.length === 15) {
+          return { error: { code: 'invalid-arguments', message: 'At most 15 overlay files are supported.' } };
+        }
+        options.overlays.push(path);
+      } else {
+        options[normalized.slice(2)] = path;
+      }
       index += 1;
     } else {
       options[normalized.slice(2)] = true;
     }
   }
   return { options };
+}
+
+async function readTarget(base, overlays) {
+  if (!overlays.length) return readEnvironment(base, 'env');
+
+  const entries = new Map();
+  const errors = [];
+  for (const [index, path] of [base, ...overlays].entries()) {
+    const layer = await readEnvironment(path, index === 0 ? 'env' : 'overlay');
+    if (layer.errors.length) {
+      for (const issue of layer.errors) errors.push(issue);
+      continue;
+    }
+    for (const [key, entry] of layer.entries) entries.set(key, { ...entry, path });
+  }
+  return { keys: entries.keys(), entries, errors };
 }
 
 async function readEnvironment(path, role) {
@@ -191,17 +219,24 @@ function formatReport(report) {
     '',
     `  Reference: ${JSON.stringify(report.files.example)}`,
     `  Checking:  ${JSON.stringify(report.files.env)}`,
+    ...(report.files.overlays ?? []).map(path => `  Overlay:   ${JSON.stringify(path)}`),
     `  Matched:   ${report.counts.matched}/${report.counts.expected} required keys`,
   ];
 
   if (report.missing.length) {
-    lines.push('', `Missing (${report.missing.length}):`, ...report.missing.map((key) => `  - ${key}`));
+    lines.push('', `Missing (${report.missing.length}):`);
+    for (const key of report.missing) lines.push(`  - ${key}`);
   }
   if (report.extra.length) {
-    lines.push('', `Extra (${report.extra.length}; ${report.strict ? 'not allowed in strict mode' : 'allowed'}):`, ...report.extra.map((key) => `  + ${key}`));
+    lines.push('', `Extra (${report.extra.length}; ${report.strict ? 'not allowed in strict mode' : 'allowed'}):`);
+    for (const key of report.extra) lines.push(`  + ${key}`);
   }
   if (report.valueIssues?.length) {
-    lines.push('', 'Invalid values:', ...report.valueIssues.map(issue => `  - ${issue.key}:${issue.line} [${issue.code}] ${issue.message}`));
+    lines.push('', 'Invalid values:');
+    for (const issue of report.valueIssues) {
+      const location = issue.path ? `${issue.key} at ${JSON.stringify(issue.path)}:${issue.line}` : `${issue.key}:${issue.line}`;
+      lines.push(`  - ${location} [${issue.code}] ${issue.message}`);
+    }
   }
   lines.push('');
   return lines.join('\n');
